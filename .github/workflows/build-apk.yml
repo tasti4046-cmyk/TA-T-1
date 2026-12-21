@@ -151,11 +151,14 @@ jobs:
           retention-days: 30
 
       - name: Sürüm manifestini backend API'ye bildir (isteğe bağlı)
-        if: ${{ secrets.RELEASE_API_URL != '' && secrets.RELEASE_PUBLISH_TOKEN != '' }}
         env:
           RELEASE_API_URL: ${{ secrets.RELEASE_API_URL }}
           RELEASE_PUBLISH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN }}
         run: |
+          if [ -z "$RELEASE_API_URL" ] || [ -z "$RELEASE_PUBLISH_TOKEN" ]; then
+            echo "RELEASE_API_URL veya RELEASE_PUBLISH_TOKEN tanımlı değil; API bildirimi atlandı."
+            exit 0
+          fi
           curl -fsSL -X POST "${RELEASE_API_URL%/}/api/admin/release" \
             -H "Authorization: Bearer ${RELEASE_PUBLISH_TOKEN}" \
             -H "Content-Type: application/json" \
