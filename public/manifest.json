@@ -1,0 +1,35 @@
+{
+  "id": "/",
+  "name": "Gönüllere Şifa — Dijital İslami Külliye",
+  "short_name": "GönülŞifa",
+  "description": "Kur’an-ı Kerim, çoklu vakit (Diyanet/Fazilet/Astronomik), kıble, sesli tilavet, dua, zikir, akademi ve kişisel ibadet notlarıyla reklamsız dijital İslami külliye.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "lang": "tr",
+  "dir": "ltr",
+  "theme_color": "#0F4C3A",
+  "background_color": "#080B0A",
+  "categories": ["education", "lifestyle", "books"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

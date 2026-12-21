@@ -1,0 +1,162 @@
+name: Build Android APK & Publish Release (Capacitor)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'APK derleme türü (debug veya release)'
+        required: true
+        default: 'debug'
+        type: choice
+        options:
+          - debug
+          - release
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  APP_PACKAGE_ID: 'com.gonulleresifa.app'
+  APP_VERSION_NAME: '1.0.0'
+  APP_VERSION_CODE: '1'
+
+jobs:
+  build-apk:
+    name: Web Derleme + Capacitor Android APK + Release Manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Node.js 22 kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Java 21 (Temurin) kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Android SDK ortamını kur
+        uses: android-actions/setup-android@v3
+
+      - name: Bağımlılıkları yükle
+        run: npm ci
+
+      - name: Web uygulamasını derle (dist/)
+        run: npm run build
+
+      - name: Capacitor CLI ve Android platformunu hazırla
+        run: |
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Sürüm bilgilerini Android Gradle dosyasına uygula
+        run: |
+          node -e '
+            const fs = require("fs");
+            const gradlePath = "android/app/build.gradle";
+            if (fs.existsSync(gradlePath)) {
+              let content = fs.readFileSync(gradlePath, "utf8");
+              content = content.replace(/applicationId\s+"[^"]+"/, `applicationId "${process.env.APP_PACKAGE_ID}"`);
+              content = content.replace(/versionName\s+"[^"]+"/, `versionName "${process.env.APP_VERSION_NAME}"`);
+              content = content.replace(/versionCode\s+\d+/, `versionCode ${process.env.APP_VERSION_CODE}`);
+              fs.writeFileSync(gradlePath, content);
+            }
+          '
+
+      - name: İmza anahtarını hazırla (yalnızca release ve secret varsa)
+        id: signing
+        if: ${{ inputs.build_type == 'release' || startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/app/release-keystore.jks
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Debug APK derle (assembleDebug)
+        if: ${{ (inputs.build_type != 'release' && !startsWith(github.ref, 'refs/tags/v')) || steps.signing.outputs.signed != 'true' }}
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          mkdir -p ../build-out
+          cp app/build/outputs/apk/debug/app-debug.apk "../build-out/basim.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "../build-out/gonullere-sifa-${APP_VERSION_NAME}-debug.apk"
+
+      - name: İmzalı Release APK derle (assembleRelease)
+        if: ${{ steps.signing.outputs.signed == 'true' }}
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$PWD/app/release-keystore.jks" \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
+          mkdir -p ../build-out
+          cp app/build/outputs/apk/release/app-release.apk "../build-out/basim.apk"
+          cp app/build/outputs/apk/release/app-release.apk "../build-out/gonullere-sifa-${APP_VERSION_NAME}-release.apk"
+
+      - name: SHA-256 ve release-manifest.json üret
+        run: |
+          cd build-out
+          sha256sum basim.apk > SHA256SUMS.txt
+          APK_SHA=$(cut -d ' ' -f 1 SHA256SUMS.txt)
+          cat <<EOF > release-manifest.json
+          {
+            "app_name": "Gönüllere Şifa",
+            "package_id": "${APP_PACKAGE_ID}",
+            "version_name": "${APP_VERSION_NAME}",
+            "version_code": ${APP_VERSION_CODE},
+            "sha256": "${APK_SHA}",
+            "published_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          cat SHA256SUMS.txt
+
+      - name: Geçici imza anahtarını temizle
+        if: always()
+        run: rm -f android/app/release-keystore.jks
+
+      - name: APK ve SHA-256 dosyasını GitHub Artifact olarak yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: gonullere-sifa-apk
+          path: |
+            build-out/*.apk
+            build-out/SHA256SUMS.txt
+            build-out/release-manifest.json
+          retention-days: 30
+
+      - name: Sürüm manifestini backend API'ye bildir (isteğe bağlı)
+        if: ${{ secrets.RELEASE_API_URL != '' && secrets.RELEASE_PUBLISH_TOKEN != '' }}
+        env:
+          RELEASE_API_URL: ${{ secrets.RELEASE_API_URL }}
+          RELEASE_PUBLISH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN }}
+        run: |
+          curl -fsSL -X POST "${RELEASE_API_URL%/}/api/admin/release" \
+            -H "Authorization: Bearer ${RELEASE_PUBLISH_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d @build-out/release-manifest.json

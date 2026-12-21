@@ -1,0 +1,6 @@
+{
+  "name": "Gönüllere Şifa",
+  "description": "Bilgiyle aydınlanan, ibadetle güzelleşen, gönüllere şifa olan profesyonel İslami dijital külliye.",
+  "requestFramePermissions": ["geolocation", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
