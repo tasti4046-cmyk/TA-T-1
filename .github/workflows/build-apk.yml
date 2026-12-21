@@ -14,6 +14,7 @@ on:
   push:
     branches:
       - main
+      - ana
     tags:
       - 'v*'
 
@@ -39,7 +40,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Java 21 (Temurin) kur
         uses: actions/setup-java@v4
@@ -50,21 +50,54 @@ jobs:
       - name: Android SDK ortamını kur
         uses: android-actions/setup-android@v3
 
+      - name: Sürüm değişkenlerini güncelle (tag ise)
+        id: version
+        run: |
+          VERSION_NAME="${APP_VERSION_NAME}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION_NAME="${GITHUB_REF#refs/tags/v}"
+          fi
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+
       - name: Bağımlılıkları yükle
-        run: npm ci
+        run: |
+          if [ -f package.json ]; then
+            if [ -f package-lock.json ]; then
+              npm ci
+            else
+              npm install
+            fi
+          else
+            npm init -y
+          fi
 
       - name: Web uygulamasını derle (dist/)
-        run: npm run build
+        run: |
+          if [ -f package.json ] && node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.build ? 0 : 1)"; then
+            npm run build
+          else
+            mkdir -p dist
+            if [ -f index.html ]; then
+              cp index.html dist/index.html
+            else
+              echo "<!doctype html><meta charset=utf-8><title>Gönüllere Şifa</title><h1>Gönüllere Şifa</h1>" > dist/index.html
+            fi
+          fi
 
       - name: Capacitor CLI ve Android platformunu hazırla
         run: |
           npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          if [ ! -f capacitor.config.ts ] && [ ! -f capacitor.config.json ]; then
+            npx cap init "Gonullere Sifa" "${APP_PACKAGE_ID}" --web-dir=dist
+          fi
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
 
       - name: Sürüm bilgilerini Android Gradle dosyasına uygula
+        env:
+          RESOLVED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           node -e '
             const fs = require("fs");
@@ -72,7 +105,7 @@ jobs:
             if (fs.existsSync(gradlePath)) {
               let content = fs.readFileSync(gradlePath, "utf8");
               content = content.replace(/applicationId\s+"[^"]+"/, `applicationId "${process.env.APP_PACKAGE_ID}"`);
-              content = content.replace(/versionName\s+"[^"]+"/, `versionName "${process.env.APP_VERSION_NAME}"`);
+              content = content.replace(/versionName\s+"[^"]+"/, `versionName "${process.env.RESOLVED_VERSION_NAME}"`);
               content = content.replace(/versionCode\s+\d+/, `versionCode ${process.env.APP_VERSION_CODE}`);
               fs.writeFileSync(gradlePath, content);
             }
@@ -85,7 +118,7 @@ jobs:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > android/app/release-keystore.jks
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > android/app/release-keystore.jks
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
@@ -94,17 +127,20 @@ jobs:
       - name: Debug APK derle (assembleDebug)
         if: ${{ (inputs.build_type != 'release' && !startsWith(github.ref, 'refs/tags/v')) || steps.signing.outputs.signed != 'true' }}
         working-directory: android
+        env:
+          RESOLVED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
           mkdir -p ../build-out
           cp app/build/outputs/apk/debug/app-debug.apk "../build-out/basim.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "../build-out/gonullere-sifa-${APP_VERSION_NAME}-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "../build-out/gonullere-sifa-${RESOLVED_VERSION_NAME}-debug.apk"
 
       - name: İmzalı Release APK derle (assembleRelease)
         if: ${{ steps.signing.outputs.signed == 'true' }}
         working-directory: android
         env:
+          RESOLVED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -117,9 +153,11 @@ jobs:
             -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
           mkdir -p ../build-out
           cp app/build/outputs/apk/release/app-release.apk "../build-out/basim.apk"
-          cp app/build/outputs/apk/release/app-release.apk "../build-out/gonullere-sifa-${APP_VERSION_NAME}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "../build-out/gonullere-sifa-${RESOLVED_VERSION_NAME}-release.apk"
 
       - name: SHA-256 ve release-manifest.json üret
+        env:
+          RESOLVED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           cd build-out
           sha256sum basim.apk > SHA256SUMS.txt
@@ -128,7 +166,7 @@ jobs:
           {
             "app_name": "Gönüllere Şifa",
             "package_id": "${APP_PACKAGE_ID}",
-            "version_name": "${APP_VERSION_NAME}",
+            "version_name": "${RESOLVED_VERSION_NAME}",
             "version_code": ${APP_VERSION_CODE},
             "sha256": "${APK_SHA}",
             "published_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
